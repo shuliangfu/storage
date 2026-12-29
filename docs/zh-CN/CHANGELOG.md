@@ -7,7 +7,7 @@
 
 ---
 
-## [未发布]
+## [1.2.0] - 2026-12-29
 
 ### 新增
 
@@ -33,8 +33,8 @@
 
 ### 新增
 
-- **Node.js 兼容**：存储抽象现可在 Node 22+ 运行——本包为纯逻辑，无运行时
-  专属 API（无 `Deno.*`、无 `IS_NODE` 分支、无 i18n locale）；文件系统操作经
+- **Node.js 兼容**：存储抽象现可在 Node 22+ 运行——本包为纯逻辑，无运行时 专属
+  API（无 `Deno.*`、无 `IS_NODE` 分支、无 i18n locale）；文件系统操作经
   `@dreamer/runtime-adapter` v1.2.2（已支持 Node），服务容器集成经
   `@dreamer/service` v1.1.0（已支持 Node）。`src/` 未改动。
 - **Node.js 测试基建**：新增 `package.json`、`tsconfig.json`，以及三平台 Node CI

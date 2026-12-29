@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [1.2.0] - 2026-12-29
 
 ### Added
 
@@ -41,18 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `@dreamer/runtime-adapter` v1.2.2 (Node-supported), and service-container
   integration through `@dreamer/service` v1.1.0 (Node-supported). `src/` is
   unchanged.
-- **Node.js test infra**: Added `package.json`, `tsconfig.json`, and a 3-platform
-  Node CI job (Linux/macOS/Windows, Node 22) driven by
+- **Node.js test infra**: Added `package.json`, `tsconfig.json`, and a
+  3-platform Node CI job (Linux/macOS/Windows, Node 22) driven by
   `tsx --test --test-force-exit tests/*.test.ts`; the same `tests/*.test.ts`
   suite is shared across Deno/Bun/Node.
 
 ### Changed
 
-- **Dependencies**: `@dreamer/service` ^1.1.0, `@dreamer/runtime-adapter` ^1.2.2,
-  `@dreamer/test` ^1.2.3.
+- **Dependencies**: `@dreamer/service` ^1.1.0, `@dreamer/runtime-adapter`
+  ^1.2.2, `@dreamer/test` ^1.2.3.
 - **CI**: Deno bumped to v2.9; added 9 CI jobs across Deno/Bun/Node (3 platforms
   each).
-- **Publish**: `jsr publish` no longer uses `--no-check` (stricter release gate).
+- **Publish**: `jsr publish` no longer uses `--no-check` (stricter release
+  gate).
 
 ### Compatibility
 

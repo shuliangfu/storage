@@ -306,7 +306,7 @@ For client (browser) storage, see
 
 ## 📋 Changelog
 
-### Unreleased
+### [1.2.0] - 2026-12-29
 
 - **Added**: `KeyValueStorage` and browser `BrowserStorage` take optional
   `defaultTtl` and `maxSize`. Expired entries are removed from memory and from

@@ -289,7 +289,7 @@ const kvStorage = manager.getKVStorage("cache");
 
 ## 📋 变更日志
 
-### 未发布
+### [1.2.0] - 2026-12-29
 
 - **新增**：服务端 `KeyValueStorage` 和浏览器 `BrowserStorage` 可选
   `defaultTtl`、`maxSize`。过期项会从内存和底层存储删除。

@@ -2,17 +2,17 @@
 
 ## 📋 Overview
 
-| Item                | Details                                  |
-| ------------------- | ---------------------------------------- |
-| **Package version** | `@dreamer/storage@1.1.0`                 |
-| **Service version** | `@dreamer/service@1.1.0`                 |
-| **Test date**       | 2026-12-29                               |
-| **Test framework**  | `@dreamer/test@^1.2.3`                   |
-| **Test environment**| Deno 2.9+ / Bun 1.3+ / Node.js 22+       |
-| **Total tests**     | 53 (Deno) / 51 (Bun) / 51 (Node)         |
-| **Passed**          | 53 / 51 / 51                             |
-| **Failed**          | 0 / 0 / 0                                |
-| **Line coverage**   | 79.4% of `src/`                          |
+| Item                 | Details                            |
+| -------------------- | ---------------------------------- |
+| **Package version**  | `@dreamer/storage@1.2.0`           |
+| **Service version**  | `@dreamer/service@1.1.0`           |
+| **Test date**        | 2026-12-29                         |
+| **Test framework**   | `@dreamer/test@^1.2.3`             |
+| **Test environment** | Deno 2.9+ / Bun 1.3+ / Node.js 22+ |
+| **Total tests**      | 53 (Deno) / 51 (Bun) / 51 (Node)   |
+| **Passed**           | 53 / 51 / 51                       |
+| **Failed**           | 0 / 0 / 0                          |
+| **Line coverage**    | 79.4% of `src/`                    |
 
 > 51 cases across 2 files. Deno also runs one `@dreamer/test` cleanup step per
 > file, so its total is 53. Bun and Node count the 51 cases. **0 failures** on
@@ -57,30 +57,30 @@
 
 #### KeyValueStorage (14 tests)
 
-| Test name                     | Status |
-| ----------------------------- | ------ |
-| Should create KeyValueStorage | ✅     |
-| Should set and get value      | ✅     |
-| Should support object value   | ✅     |
-| Should support TTL expiry                              | ✅     |
-| Expired key is gone from keys, permanent key stays     | ✅     |
-| A value that is already expired is not stored          | ✅     |
-| maxSize drops the least recently used key              | ✅     |
-| Should check if key exists    | ✅     |
-| Should delete key             | ✅     |
-| Should get all keys           | ✅     |
-| Should clear all data         | ✅     |
-| Should support batch set      | ✅     |
-| Should support batch get      | ✅     |
-| Should support custom adapter | ✅     |
+| Test name                                          | Status |
+| -------------------------------------------------- | ------ |
+| Should create KeyValueStorage                      | ✅     |
+| Should set and get value                           | ✅     |
+| Should support object value                        | ✅     |
+| Should support TTL expiry                          | ✅     |
+| Expired key is gone from keys, permanent key stays | ✅     |
+| A value that is already expired is not stored      | ✅     |
+| maxSize drops the least recently used key          | ✅     |
+| Should check if key exists                         | ✅     |
+| Should delete key                                  | ✅     |
+| Should get all keys                                | ✅     |
+| Should clear all data                              | ✅     |
+| Should support batch set                           | ✅     |
+| Should support batch get                           | ✅     |
+| Should support custom adapter                      | ✅     |
 
 ### Browser IndexedDB (3 tests)
 
-| Test name                                      | Status |
-| ---------------------------------------------- | ------ |
-| Read, write, delete; keep 0, false, and ""     | ✅     |
-| Object and false round-trip; expired key leaves keys | ✅ |
-| maxSize drops the least recently used key      | ✅     |
+| Test name                                            | Status |
+| ---------------------------------------------------- | ------ |
+| Read, write, delete; keep 0, false, and ""           | ✅     |
+| Object and false round-trip; expired key leaves keys | ✅     |
+| maxSize drops the least recently used key            | ✅     |
 
 ### StorageManager (9 tests)
 
@@ -130,7 +130,8 @@
 ## 🎯 Conclusion
 
 - ✅ All three runtimes (Deno/Bun/Node) passed: 53 / 51 / 51, 0 failures
-- ✅ IndexedDB keeps `0`, `false`, and `""`; ttl and maxSize apply on that adapter too
+- ✅ IndexedDB keeps `0`, `false`, and `""`; ttl and maxSize apply on that
+  adapter too
 - ✅ File storage adapter behavior covered
 - ✅ File storage behavior covered
 - ✅ Key-value storage behavior covered
@@ -140,4 +141,4 @@
 
 ---
 
-_Test report last updated: 2026-12-29 (v1.1.0 source, three-runtime verification)_
+_Test report last updated: 2026-12-29 (v1.2.0, three-runtime verification)_
