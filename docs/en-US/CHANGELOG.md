@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`defaultTtl` and `maxSize`** on server `KeyValueStorage` and client
+  `BrowserStorage` / `KeyValueStorage`. `defaultTtl` applies when `set` omits
+  `ttl`. `maxSize` drops the least recently used key from memory and from the
+  backing store.
+- Expired entries are deleted on a timer and when `keys()` runs, not only when
+  that one key is read.
+
+### Changed
+
+- `ttl`, `defaultTtl`, and `maxSize` are optional. They apply to every adapter
+  behind `KeyValueStorage` and `BrowserStorage`: files, localStorage,
+  sessionStorage, IndexedDB, and a custom adapter.
+- `ttl: 0` still means no expiry. A negative `ttl` is not stored.
+- `FileStorage` is unchanged. It does not expire or cap files.
+
+### Fixed
+
+- **IndexedDBAdapter `get`**: stored `0`, `false`, and `""` are returned. Only
+  `undefined` is treated as missing.
+
 ## [1.1.0] - 2026-07-23
 
 ### Added

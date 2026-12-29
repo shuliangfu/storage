@@ -7,8 +7,8 @@
  * - 文件存储（服务端）
  * - 键值对存储（服务端和客户端）
  * - 存储适配器模式
- * - TTL 支持
- * - LRU 缓存策略
+ * - TTL 支持（到期后从内存和磁盘删掉，不堆过期数据）
+ * - 可选 maxSize 的 LRU
  * - 批量操作
  *
  * 环境兼容性：
@@ -316,6 +316,37 @@ interface KeyValueItem {
   expiresAt?: number; // 过期时间戳（毫秒）
 }
 
+/** 主动扫盘的最短间隔。到期定时器触发的清扫不受这个间隔限制。 */
+const PURGE_INTERVAL_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function isExpired(expiresAt: number | undefined, now = Date.now()): boolean {
+  return typeof expiresAt === "number" && expiresAt <= now;
+}
+
+function expiresAtFromTtl(ttl: number | undefined): number | undefined {
+  if (!ttl) return undefined;
+  return Date.now() + ttl * 1000;
+}
+
+/**
+ * 安排一次性定时器，不阻止进程退出。
+ * 时间到了就删过期项；测试进程不会被一个很长的 ttl 挂住。
+ */
+function scheduleTimer(fn: () => void, delayMs: number): () => void {
+  const handle = setTimeout(fn, delayMs);
+  const timeout = handle as unknown as { unref?: () => void };
+  if (typeof timeout.unref === "function") {
+    timeout.unref();
+  } else if (typeof handle === "number") {
+    const deno = (globalThis as {
+      Deno?: { unrefTimer?: (id: number) => void };
+    }).Deno;
+    deno?.unrefTimer?.(handle);
+  }
+  return () => clearTimeout(handle);
+}
+
 /**
  * 键值对存储（服务端，基于文件系统）
  */
@@ -323,8 +354,24 @@ export class KeyValueStorage {
   private adapter: StorageAdapter;
   private cache: Map<string, { value: unknown; expiresAt?: number }> =
     new Map();
+  /** 超出后按最近最少使用淘汰。不传则不限制条数，过期项仍会删除。 */
+  private maxSize?: number;
+  /** 单次 set 没写 ttl 时用的过期时间（秒）。 */
+  private defaultTtl?: number;
+  private lastPurgeAt = 0;
+  private purgeInflight: Promise<void> | null = null;
+  private cancelSweep: (() => void) | undefined;
 
-  constructor(options: { basePath?: string; adapter?: StorageAdapter }) {
+  constructor(options: {
+    basePath?: string;
+    adapter?: StorageAdapter;
+    /** 最多保留多少条。超出后丢掉最久没被读写的。不传则不限制条数。 */
+    maxSize?: number;
+    /** 未单独传 ttl 时的过期时间（秒）。不传则默认一直保留。 */
+    defaultTtl?: number;
+  }) {
+    this.maxSize = options.maxSize;
+    this.defaultTtl = options.defaultTtl;
     if (options.adapter) {
       this.adapter = options.adapter;
     } else {
@@ -332,6 +379,100 @@ export class KeyValueStorage {
         basePath: options.basePath || "./kv-storage",
       });
     }
+  }
+
+  /** 最近使用的放在 Map 末尾。 */
+  private touch(key: string, item: KeyValueItem): void {
+    this.cache.delete(key);
+    this.cache.set(key, item);
+  }
+
+  /** 丢掉内存里已经过期的项，并删掉对应文件。 */
+  private async sweepMemory(now = Date.now()): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const [key, item] of this.cache) {
+      if (isExpired(item.expiresAt, now)) {
+        this.cache.delete(key);
+        pending.push(this.adapter.delete(key));
+      }
+    }
+    await Promise.all(pending);
+  }
+
+  /**
+   * 扫一遍磁盘上的过期项。内存里还没过期的不再读文件。
+   * 不是键值格式的文件留着，避免误删同目录下的其它数据。
+   */
+  private purgeExpired(): Promise<void> {
+    if (this.purgeInflight) return this.purgeInflight;
+    this.purgeInflight = this.purgeExpiredNow().finally(() => {
+      this.purgeInflight = null;
+    });
+    return this.purgeInflight;
+  }
+
+  private async purgeExpiredNow(): Promise<void> {
+    await this.sweepMemory();
+    const now = Date.now();
+    const keys = await this.adapter.list();
+    for (const key of keys) {
+      const cached = this.cache.get(key);
+      if (cached) continue;
+      const bytes = await this.adapter.read(key);
+      if (!bytes) continue;
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(bytes)) as
+          | KeyValueItem
+          | null;
+        if (
+          parsed && typeof parsed === "object" && "value" in parsed &&
+          isExpired(parsed.expiresAt, now)
+        ) {
+          await this.adapter.delete(key);
+        }
+      } catch {
+        // 不是键值文件
+      }
+    }
+    this.lastPurgeAt = Date.now();
+  }
+
+  private async maybePurge(): Promise<void> {
+    await this.sweepMemory();
+    if (Date.now() - this.lastPurgeAt >= PURGE_INTERVAL_MS) {
+      await this.purgeExpired();
+    }
+  }
+
+  private async evictOverflow(): Promise<void> {
+    if (this.maxSize == null || this.maxSize < 1) return;
+    while (this.cache.size > this.maxSize) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+      await this.adapter.delete(oldest);
+    }
+  }
+
+  /** 下一个过期点到了就清一次。没有过期时间就取消定时器。 */
+  private scheduleSweep(): void {
+    this.cancelSweep?.();
+    this.cancelSweep = undefined;
+    const now = Date.now();
+    let soonest = Infinity;
+    for (const item of this.cache.values()) {
+      if (
+        typeof item.expiresAt === "number" && item.expiresAt < soonest
+      ) {
+        soonest = item.expiresAt;
+      }
+    }
+    if (!Number.isFinite(soonest)) return;
+    const delay = Math.max(0, Math.min(soonest - now, MAX_TIMEOUT_MS));
+    this.cancelSweep = scheduleTimer(() => {
+      this.cancelSweep = undefined;
+      void this.purgeExpired().finally(() => this.scheduleSweep());
+    }, delay);
   }
 
   /**
@@ -342,36 +483,38 @@ export class KeyValueStorage {
     value: unknown,
     options?: StorageOptions,
   ): Promise<void> {
+    await this.maybePurge();
     const item: KeyValueItem = {
       value,
-      expiresAt: options?.ttl ? Date.now() + options.ttl * 1000 : undefined,
+      expiresAt: expiresAtFromTtl(options?.ttl ?? this.defaultTtl),
     };
 
-    // 写入缓存
-    this.cache.set(key, item);
+    // 写进去的时候就已经过期了，直接删掉，不往缓存里堆。
+    if (isExpired(item.expiresAt)) {
+      this.cache.delete(key);
+      await this.adapter.delete(key);
+      this.scheduleSweep();
+      return;
+    }
 
-    // 写入文件
+    this.touch(key, item);
     const data = new TextEncoder().encode(JSON.stringify(item));
     await this.adapter.write(key, data);
+    await this.evictOverflow();
+    this.scheduleSweep();
   }
 
   /**
    * 获取值（自动检查过期）
    */
   async get<T = unknown>(key: string): Promise<T | null> {
-    // 检查缓存
+    await this.sweepMemory();
     const cached = this.cache.get(key);
     if (cached) {
-      if (cached.expiresAt && cached.expiresAt < Date.now()) {
-        // 已过期，删除
-        this.cache.delete(key);
-        await this.adapter.delete(key);
-        return null;
-      }
+      this.touch(key, cached);
       return cached.value as T;
     }
 
-    // 从文件读取
     const bytes = await this.adapter.read(key);
     if (!bytes) {
       return null;
@@ -379,16 +522,13 @@ export class KeyValueStorage {
 
     try {
       const item = JSON.parse(new TextDecoder().decode(bytes)) as KeyValueItem;
-
-      // 检查过期
-      if (item.expiresAt && item.expiresAt < Date.now()) {
+      if (isExpired(item.expiresAt)) {
         await this.adapter.delete(key);
         return null;
       }
-
-      // 更新缓存
-      this.cache.set(key, item);
-
+      this.touch(key, item);
+      await this.evictOverflow();
+      this.scheduleSweep();
       return item.value as T;
     } catch {
       return null;
@@ -409,12 +549,14 @@ export class KeyValueStorage {
   async delete(key: string): Promise<void> {
     this.cache.delete(key);
     await this.adapter.delete(key);
+    this.scheduleSweep();
   }
 
   /**
-   * 获取所有键
+   * 获取所有键。过期的会先删掉，不再出现在结果里。
    */
   async keys(): Promise<string[]> {
+    await this.purgeExpired();
     return await this.adapter.list();
   }
 
@@ -422,6 +564,8 @@ export class KeyValueStorage {
    * 清空所有数据
    */
   async clear(): Promise<void> {
+    this.cancelSweep?.();
+    this.cancelSweep = undefined;
     this.cache.clear();
     const keys = await this.adapter.list();
     for (const key of keys) {

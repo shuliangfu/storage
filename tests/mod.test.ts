@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "@dreamer/test";
 // 使用 Node.js 兼容的 path 模块（Bun 和 Deno 都支持）
-import { cwd } from "@dreamer/runtime-adapter";
+import { cwd, readFile } from "@dreamer/runtime-adapter";
 import { join } from "node:path";
 import { ServiceContainer } from "@dreamer/service";
 import {
@@ -334,6 +334,64 @@ describe("Storage", () => {
       } catch {
         // 忽略删除错误
       }
+    });
+
+    it("到期后 keys 不再包含该键，永久键还在", async () => {
+      const storage = new KeyValueStorage({ basePath: testDir });
+      const id = Math.random().toString(36).slice(2);
+      const expiredKey = "kv-sweep-" + id;
+      const keepKey = "kv-sweep-keep-" + id;
+
+      await storage.set(expiredKey, "old", { ttl: 1 });
+      await storage.set(keepKey, "stay");
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+
+      // 没人再去读这个键，到点也应把文件删掉。
+      let expiredFileStillThere = true;
+      try {
+        await readFile(`${testDir}/${expiredKey}`);
+      } catch {
+        expiredFileStillThere = false;
+      }
+      expect(expiredFileStillThere).toBe(false);
+
+      const keys = await storage.keys();
+      expect(keys).not.toContain(expiredKey);
+      expect(keys).toContain(keepKey);
+      expect(await storage.get(keepKey)).toBe("stay");
+
+      await storage.delete(keepKey);
+    });
+
+    it("写进去就已经过期的值不会留下", async () => {
+      const storage = new KeyValueStorage({
+        basePath: testDir,
+        defaultTtl: -1,
+      });
+      const key = "kv-already-expired-" + Math.random().toString(36).slice(2);
+      await storage.set(key, "x");
+      expect(await storage.get(key)).toBeNull();
+      expect(await storage.keys()).not.toContain(key);
+    });
+
+    it("超过 maxSize 时淘汰最久没使用的条目", async () => {
+      const storage = new KeyValueStorage({ basePath: testDir, maxSize: 2 });
+      const id = Math.random().toString(36).slice(2);
+      const a = "kv-lru-a-" + id;
+      const b = "kv-lru-b-" + id;
+      const c = "kv-lru-c-" + id;
+
+      await storage.set(a, "a");
+      await storage.set(b, "b");
+      await storage.get(a);
+      await storage.set(c, "c");
+
+      expect(await storage.get(b)).toBeNull();
+      expect(await storage.get(a)).toBe("a");
+      expect(await storage.get(c)).toBe("c");
+
+      await storage.delete(a);
+      await storage.delete(c);
     });
 
     it("应该检查键是否存在", async () => {

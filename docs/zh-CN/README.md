@@ -20,10 +20,12 @@
   - 文件权限管理
   - 文件元数据操作
 - **键值对存储**：
-  - 基于文件的键值存储
+  - 基于文件的键值存储，或任意自定义 `StorageAdapter`
   - 类似 Redis 的接口
-  - 支持 TTL（过期时间）
-  - 支持 LRU 缓存策略
+  - 可选的 `set` `ttl`，以及可选的 `defaultTtl`。`0` 表示不过期
+  - 过期键会从内存和底层存储里删除
+  - 可选的 `maxSize`。超出后丢掉最久没被读写的键
+  - `FileStorage` 本身不处理 `ttl` 和 `maxSize`
 - **存储适配器**：
   - 文件系统适配器（默认）
   - 可扩展的适配器接口
@@ -119,9 +121,11 @@ import { KeyValueStorage } from "jsr:@dreamer/storage";
 // 创建键值存储实例（基于文件系统）
 const kv = new KeyValueStorage({
   basePath: "./kv-storage",
+  defaultTtl: 86400, // 可选；set() 没写 ttl 时使用
+  maxSize: 10000, // 可选；丢掉最久没被读写的键
 });
 
-// 设置值（带 TTL）
+// 设置值（带 TTL）。不写 ttl 时用 defaultTtl，也可以一直保留。
 await kv.set("user:123", { name: "Alice", age: 30 }, {
   ttl: 3600, // 1 小时后过期
 });
@@ -180,6 +184,12 @@ class CustomStorageAdapter implements StorageAdapter {
 
 const customAdapter = new CustomStorageAdapter();
 const storage = new FileStorage({ adapter: customAdapter });
+
+// ttl 和 maxSize 写在 KeyValueStorage 上，自定义适配器同样生效。
+const customKv = new KeyValueStorage({
+  adapter: customAdapter,
+  maxSize: 1000,
+});
 ```
 
 ## 存储适配器接口
@@ -265,7 +275,7 @@ const kvStorage = manager.getKVStorage("cache");
 
 ## 客户端支持
 
-客户端存储支持请查看 [client/README.md](./src/client/README.md)。
+客户端存储支持请查看 [client/README.md](./client/README.md)。
 
 ## 📝 备注
 
@@ -279,9 +289,23 @@ const kvStorage = manager.getKVStorage("cache");
 
 ## 📋 变更日志
 
-**v1.0.0**（2026-02-19）：首个稳定版。服务端：FileStorage、KeyValueStorage、FileStorageAdapter、StorageManager、createStorageManager、@dreamer/service
-集成。客户端：BrowserStorage、KeyValueStorage（浏览器）、localStorage/sessionStorage/IndexedDB
-适配器。完整历史见 [CHANGELOG.md](./CHANGELOG.md)。
+### 未发布
+
+- **新增**：服务端 `KeyValueStorage` 和浏览器 `BrowserStorage` 可选
+  `defaultTtl`、`maxSize`。过期项会从内存和底层存储删除。
+- **变更**：`ttl`、`defaultTtl`、`maxSize` 适用于文件适配器、localStorage、
+  sessionStorage、IndexedDB 和自定义适配器。`FileStorage` 仍然只存字节，不过期，
+  也不限制条数。
+- **修复**：IndexedDB 的 `get` 会保留存进去的 `0`、`false` 和 `""`。
+
+完整历史见 [CHANGELOG.md](./CHANGELOG.md)。
+
+## 📊 测试报告
+
+- **日期**：2026-12-29
+- **总计**：51 个用例，Deno、Bun、Node 均为 0 失败。Deno 连清理共 53。`src/`
+  行覆盖率 79.4%。
+- **详情**：[TEST_REPORT.md](./TEST_REPORT.md)
 
 ---
 

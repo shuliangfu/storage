@@ -27,8 +27,11 @@ layer with support for multiple browser storage backends.
   - Unified storage interface
 - **Key-value storage**:
   - Key-value interface based on browser storage
-  - TTL (time-to-live) support
-  - LRU cache policy support
+  - Optional `ttl` on `set`, and optional `defaultTtl`. `0` means no expiry
+  - Expired keys are deleted from memory and from the backing store
+  - Optional `maxSize`. Extra keys drop the least recently used entry
+  - `ttl`, `defaultTtl`, and `maxSize` apply to localStorage, sessionStorage,
+    IndexedDB, and a custom adapter
   - Automatic serialization/deserialization
 - **Storage adapters**:
   - localStorage adapter (default)
@@ -93,10 +96,12 @@ import { KeyValueStorage } from "jsr:@dreamer/storage/client";
 
 // Create key-value storage instance (backed by localStorage)
 const kv = new KeyValueStorage({
-  adapter: "localStorage",
+  adapter: "localStorage", // or "sessionStorage", "indexedDB", or a custom adapter
+  defaultTtl: 86400, // optional
+  maxSize: 10000, // optional
 });
 
-// Set value with TTL
+// Set value with TTL. Omit ttl to use defaultTtl, or to keep the key.
 await kv.set("token", "abc123", {
   ttl: 3600, // Expires in 1 hour
 });
@@ -139,6 +144,8 @@ const indexedDB = new BrowserStorage({
   adapter: "indexedDB",
   dbName: "myApp",
   version: 1,
+  defaultTtl: 86400,
+  maxSize: 10000,
 });
 
 // Usage examples

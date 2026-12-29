@@ -7,6 +7,28 @@
 
 ---
 
+## [未发布]
+
+### 新增
+
+- 服务端 `KeyValueStorage` 和客户端 `BrowserStorage` / `KeyValueStorage` 增加
+  可选的 `defaultTtl` 和 `maxSize`。`set` 没写 `ttl` 时用 `defaultTtl`。
+  `maxSize` 从内存和底层存储丢掉最久没被读写的键。
+- 过期项会在定时器触发时删除，也会在 `keys()` 时删除，不只在读取那一个键时删除。
+
+### 变更
+
+- `ttl`、`defaultTtl`、`maxSize` 都是可选的。它们作用于 `KeyValueStorage` 和
+  `BrowserStorage` 后面的每一种适配器：文件、localStorage、sessionStorage、
+  IndexedDB，以及自定义适配器。
+- `ttl: 0` 仍然表示不过期。负数 `ttl` 不会被存下来。
+- `FileStorage` 没有变化。它不过期，也不限制文件数量。
+
+### 修复
+
+- **IndexedDBAdapter `get`**：存进去的 `0`、`false`、`""` 会读回来。只有
+  `undefined` 当成没有这条数据。
+
 ## [1.1.0] - 2026-07-23
 
 ### 新增

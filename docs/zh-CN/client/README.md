@@ -25,8 +25,11 @@
   - 统一的存储接口
 - **键值对存储**：
   - 基于浏览器存储的键值接口
-  - 支持 TTL（过期时间）
-  - 支持 LRU 缓存策略
+  - 可选的 `set` `ttl`，以及可选的 `defaultTtl`。`0` 表示不过期
+  - 过期键会从内存和底层存储里删除
+  - 可选的 `maxSize`。超出后丢掉最久没被读写的键
+  - `ttl`、`defaultTtl`、`maxSize` 适用于 localStorage、sessionStorage、
+    IndexedDB 和自定义适配器
   - 自动序列化/反序列化
 - **存储适配器**：
   - localStorage 适配器（默认）
@@ -91,10 +94,12 @@ import { KeyValueStorage } from "jsr:@dreamer/storage/client";
 
 // 创建键值存储实例（基于 localStorage）
 const kv = new KeyValueStorage({
-  adapter: "localStorage",
+  adapter: "localStorage", // 或 "sessionStorage"、"indexedDB"、自定义适配器
+  defaultTtl: 86400, // 可选
+  maxSize: 10000, // 可选
 });
 
-// 设置值（带 TTL）
+// 设置值（带 TTL）。不写 ttl 时用 defaultTtl，也可以一直保留。
 await kv.set("token", "abc123", {
   ttl: 3600, // 1 小时后过期
 });
@@ -137,6 +142,8 @@ const indexedDB = new BrowserStorage({
   adapter: "indexedDB",
   dbName: "myApp",
   version: 1,
+  defaultTtl: 86400,
+  maxSize: 10000,
 });
 
 // 使用示例

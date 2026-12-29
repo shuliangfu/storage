@@ -7,7 +7,8 @@
  * - localStorage 封装
  * - sessionStorage 封装
  * - IndexedDB 封装
- * - 键值对存储（带 TTL）
+ * - 键值对存储（带 TTL，到期自动删除）
+ * - 可选 maxSize，超出后按最近最少使用淘汰
  * - 自动序列化/反序列化
  * - 批量操作
  *
@@ -23,6 +24,7 @@ interface IDBDatabase {
   name: string;
   version: number;
   objectStoreNames: DOMStringList;
+  onclose: ((this: IDBDatabase, ev: Event) => void) | null;
   close(): void;
   transaction(
     storeNames: string | string[],
@@ -263,8 +265,12 @@ export class IndexedDBAdapter implements BrowserStorageAdapter {
 
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
-        this.db = request.result;
-        resolve(request.result);
+        const db = request.result as IDBDatabase;
+        db.onclose = () => {
+          if (this.db === db) this.db = null;
+        };
+        this.db = db;
+        resolve(db);
       };
 
       request.onupgradeneeded = (event: IDBVersionChangeEvent) => {
@@ -285,7 +291,8 @@ export class IndexedDBAdapter implements BrowserStorageAdapter {
 
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
-        resolve(request.result || null);
+        // 缺键时 result 是 undefined。0、false、"" 都是合法值，不能当成没有。
+        resolve(request.result === undefined ? null : request.result);
       };
     });
   }
@@ -354,6 +361,45 @@ interface KeyValueItem {
   expiresAt?: number; // 过期时间戳（毫秒）
 }
 
+/** 主动扫描的最短间隔。到期定时器触发的清扫不受这个间隔限制。 */
+const PURGE_INTERVAL_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function isExpired(expiresAt: number | undefined, now = Date.now()): boolean {
+  return typeof expiresAt === "number" && expiresAt <= now;
+}
+
+function expiresAtFromTtl(ttl: number | undefined): number | undefined {
+  if (!ttl) return undefined;
+  return Date.now() + ttl * 1000;
+}
+
+function isKeyValueItem(value: unknown): value is KeyValueItem {
+  return !!value && typeof value === "object" && "value" in value;
+}
+
+async function asPromise<T>(value: T | Promise<T>): Promise<T> {
+  return await value;
+}
+
+/**
+ * 安排一次性定时器，不阻止进程退出。
+ * 浏览器里定时器照常运行；Deno / Node 测试不会被它挂住。
+ */
+function scheduleTimer(fn: () => void, delayMs: number): () => void {
+  const handle = setTimeout(fn, delayMs);
+  const timeout = handle as unknown as { unref?: () => void };
+  if (typeof timeout.unref === "function") {
+    timeout.unref();
+  } else if (typeof handle === "number") {
+    const deno = (globalThis as {
+      Deno?: { unrefTimer?: (id: number) => void };
+    }).Deno;
+    deno?.unrefTimer?.(handle);
+  }
+  return () => clearTimeout(handle);
+}
+
 /**
  * 浏览器存储（统一接口）
  */
@@ -361,6 +407,13 @@ export class BrowserStorage {
   private adapter: BrowserStorageAdapter;
   private cache: Map<string, { value: unknown; expiresAt?: number }> =
     new Map();
+  /** 超出后按最近最少使用淘汰。不传则不限制条数，过期项仍会删除。 */
+  private maxSize?: number;
+  /** 单次 set 没写 ttl 时用的过期时间（秒）。 */
+  private defaultTtl?: number;
+  private lastPurgeAt = 0;
+  private purgeInflight: Promise<void> | null = null;
+  private cancelSweep: (() => void) | undefined;
 
   constructor(options: {
     adapter?:
@@ -371,7 +424,13 @@ export class BrowserStorage {
     dbName?: string;
     version?: number;
     storeName?: string;
+    /** 最多保留多少条。超出后丢掉最久没被读写的。不传则不限制条数。 */
+    maxSize?: number;
+    /** 未单独传 ttl 时的过期时间（秒）。不传则默认一直保留。 */
+    defaultTtl?: number;
   }) {
+    this.maxSize = options.maxSize;
+    this.defaultTtl = options.defaultTtl;
     if (typeof options.adapter === "object") {
       this.adapter = options.adapter;
     } else if (options.adapter === "sessionStorage") {
@@ -388,6 +447,84 @@ export class BrowserStorage {
     }
   }
 
+  /** 最近使用的放在 Map 末尾。 */
+  private touch(key: string, item: KeyValueItem): void {
+    this.cache.delete(key);
+    this.cache.set(key, item);
+  }
+
+  private async sweepMemory(now = Date.now()): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const [key, item] of this.cache) {
+      if (isExpired(item.expiresAt, now)) {
+        this.cache.delete(key);
+        pending.push(asPromise(this.adapter.delete(key)).then(() => {}));
+      }
+    }
+    await Promise.all(pending);
+  }
+
+  /**
+   * 扫一遍底层存储里的过期项。不是本库写的值会留着。
+   * 内存里还没过期的不再读一遍。
+   */
+  private purgeExpired(): Promise<void> {
+    if (this.purgeInflight) return this.purgeInflight;
+    this.purgeInflight = this.purgeExpiredNow().finally(() => {
+      this.purgeInflight = null;
+    });
+    return this.purgeInflight;
+  }
+
+  private async purgeExpiredNow(): Promise<void> {
+    await this.sweepMemory();
+    const now = Date.now();
+    const keys = await asPromise(this.adapter.keys());
+    for (const key of keys) {
+      if (this.cache.has(key)) continue;
+      const raw = await asPromise(this.adapter.get(key));
+      if (!isKeyValueItem(raw) || !isExpired(raw.expiresAt, now)) continue;
+      await asPromise(this.adapter.delete(key));
+    }
+    this.lastPurgeAt = Date.now();
+  }
+
+  private async maybePurge(): Promise<void> {
+    await this.sweepMemory();
+    if (Date.now() - this.lastPurgeAt >= PURGE_INTERVAL_MS) {
+      await this.purgeExpired();
+    }
+  }
+
+  private async evictOverflow(): Promise<void> {
+    if (this.maxSize == null || this.maxSize < 1) return;
+    while (this.cache.size > this.maxSize) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+      await asPromise(this.adapter.delete(oldest));
+    }
+  }
+
+  /** 下一个过期点到了就清一次。没有过期时间就取消定时器。 */
+  private scheduleSweep(): void {
+    this.cancelSweep?.();
+    this.cancelSweep = undefined;
+    const now = Date.now();
+    let soonest = Infinity;
+    for (const item of this.cache.values()) {
+      if (typeof item.expiresAt === "number" && item.expiresAt < soonest) {
+        soonest = item.expiresAt;
+      }
+    }
+    if (!Number.isFinite(soonest)) return;
+    const delay = Math.max(0, Math.min(soonest - now, MAX_TIMEOUT_MS));
+    this.cancelSweep = scheduleTimer(() => {
+      this.cancelSweep = undefined;
+      void this.purgeExpired().finally(() => this.scheduleSweep());
+    }, delay);
+  }
+
   /**
    * 设置值（带 TTL）
    */
@@ -396,63 +533,53 @@ export class BrowserStorage {
     value: unknown,
     options?: StorageOptions,
   ): Promise<void> {
+    await this.maybePurge();
     const item: KeyValueItem = {
       value,
-      expiresAt: options?.ttl ? Date.now() + options.ttl * 1000 : undefined,
+      expiresAt: expiresAtFromTtl(options?.ttl ?? this.defaultTtl),
     };
 
-    // 写入缓存
-    this.cache.set(key, item);
-
-    // 写入存储
-    const result = this.adapter.set(key, item);
-    if (result instanceof Promise) {
-      await result;
+    // 写进去的时候就已经过期了，直接删掉，不往缓存里堆。
+    if (isExpired(item.expiresAt)) {
+      this.cache.delete(key);
+      await asPromise(this.adapter.delete(key));
+      this.scheduleSweep();
+      return;
     }
+
+    this.touch(key, item);
+    await asPromise(this.adapter.set(key, item));
+    await this.evictOverflow();
+    this.scheduleSweep();
   }
 
   /**
    * 获取值（自动检查过期）
    */
   async get<T = unknown>(key: string): Promise<T | null> {
-    // 检查缓存
+    await this.sweepMemory();
     const cached = this.cache.get(key);
     if (cached) {
-      if (cached.expiresAt && cached.expiresAt < Date.now()) {
-        // 已过期，删除
-        this.cache.delete(key);
-        const deleteResult = this.adapter.delete(key);
-        if (deleteResult instanceof Promise) {
-          await deleteResult;
-        }
-        return null;
-      }
+      this.touch(key, cached);
       return cached.value as T;
     }
 
-    // 从存储读取
     const result = this.adapter.get(key);
     const item = result instanceof Promise ? await result : result;
 
-    if (!item || typeof item !== "object") {
+    if (!isKeyValueItem(item)) {
       return null;
     }
 
-    const kvItem = item as KeyValueItem;
-
-    // 检查过期
-    if (kvItem.expiresAt && kvItem.expiresAt < Date.now()) {
-      const deleteResult = this.adapter.delete(key);
-      if (deleteResult instanceof Promise) {
-        await deleteResult;
-      }
+    if (isExpired(item.expiresAt)) {
+      await asPromise(this.adapter.delete(key));
       return null;
     }
 
-    // 更新缓存
-    this.cache.set(key, kvItem);
-
-    return kvItem.value as T;
+    this.touch(key, item);
+    await this.evictOverflow();
+    this.scheduleSweep();
+    return item.value as T;
   }
 
   /**
@@ -468,29 +595,26 @@ export class BrowserStorage {
    */
   async delete(key: string): Promise<void> {
     this.cache.delete(key);
-    const result = this.adapter.delete(key);
-    if (result instanceof Promise) {
-      await result;
-    }
+    await asPromise(this.adapter.delete(key));
+    this.scheduleSweep();
   }
 
   /**
-   * 获取所有键
+   * 获取所有键。过期的会先删掉，不再出现在结果里。
    */
   async keys(): Promise<string[]> {
-    const result = this.adapter.keys();
-    return result instanceof Promise ? await result : result;
+    await this.purgeExpired();
+    return await asPromise(this.adapter.keys());
   }
 
   /**
    * 清空所有数据
    */
   async clear(): Promise<void> {
+    this.cancelSweep?.();
+    this.cancelSweep = undefined;
     this.cache.clear();
-    const result = this.adapter.clear();
-    if (result instanceof Promise) {
-      await result;
-    }
+    await asPromise(this.adapter.clear());
   }
 
   /**
@@ -533,6 +657,10 @@ export class KeyValueStorage extends BrowserStorage {
     dbName?: string;
     version?: number;
     storeName?: string;
+    /** 最多保留多少条。超出后丢掉最久没被读写的。不传则不限制条数。 */
+    maxSize?: number;
+    /** 未单独传 ttl 时的过期时间（秒）。不传则默认一直保留。 */
+    defaultTtl?: number;
   }) {
     super(options);
   }

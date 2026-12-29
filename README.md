@@ -24,10 +24,12 @@ server-side file storage support.
   - File permission handling
   - File metadata operations
 - **Key-value storage**:
-  - File-based key-value storage
+  - File-based key-value storage, or any custom `StorageAdapter`
   - Redis-like API
-  - TTL (time-to-live) support
-  - LRU cache policy support
+  - Optional `ttl` on `set`, and optional `defaultTtl`. `0` means no expiry
+  - Expired keys are deleted from memory and from the backing store
+  - Optional `maxSize`. Extra keys drop the least recently used entry
+  - `FileStorage` does not apply `ttl` or `maxSize`
 - **Storage adapters**:
   - File system adapter (default)
   - Extensible adapter interface
@@ -123,9 +125,11 @@ import { KeyValueStorage } from "jsr:@dreamer/storage";
 // Create key-value storage (file-backed)
 const kv = new KeyValueStorage({
   basePath: "./kv-storage",
+  defaultTtl: 86400, // optional; used when set() omits ttl
+  maxSize: 10000, // optional; least recently used key is dropped
 });
 
-// Set value with TTL
+// Set value with TTL. Omit ttl to use defaultTtl, or to keep the key.
 await kv.set("user:123", { name: "Alice", age: 30 }, {
   ttl: 3600, // Expires in 1 hour
 });
@@ -184,6 +188,12 @@ class CustomStorageAdapter implements StorageAdapter {
 
 const customAdapter = new CustomStorageAdapter();
 const storage = new FileStorage({ adapter: customAdapter });
+
+// ttl and maxSize live on KeyValueStorage, so a custom adapter gets them too.
+const customKv = new KeyValueStorage({
+  adapter: customAdapter,
+  maxSize: 1000,
+});
 ```
 
 ## Storage adapter interface
@@ -296,11 +306,24 @@ For client (browser) storage, see
 
 ## 📋 Changelog
 
-**v1.0.0** (2026-02-19): Initial stable release. Server: FileStorage,
-KeyValueStorage, FileStorageAdapter, StorageManager, createStorageManager,
-@dreamer/service integration. Client: BrowserStorage, KeyValueStorage (browser),
-localStorage/sessionStorage/IndexedDB adapters. See
-[CHANGELOG.md](./docs/en-US/CHANGELOG.md) for full details.
+### Unreleased
+
+- **Added**: `KeyValueStorage` and browser `BrowserStorage` take optional
+  `defaultTtl` and `maxSize`. Expired entries are removed from memory and from
+  the backing store.
+- **Changed**: `ttl`, `defaultTtl`, and `maxSize` apply to the file adapter,
+  localStorage, sessionStorage, IndexedDB, and a custom adapter. `FileStorage`
+  still stores bytes with no expiry and no cap.
+- **Fixed**: IndexedDB `get` keeps stored `0`, `false`, and `""`.
+
+Full history: [docs/en-US/CHANGELOG.md](./docs/en-US/CHANGELOG.md)
+
+## 📊 Test report
+
+- **Date**: 2026-12-29
+- **Total**: 51 cases, 0 failed on Deno, Bun, and Node. Deno reports 53
+  including cleanup. `src/` line coverage is 79.4%.
+- **Details**: [docs/en-US/TEST_REPORT.md](./docs/en-US/TEST_REPORT.md)
 
 ---
 
